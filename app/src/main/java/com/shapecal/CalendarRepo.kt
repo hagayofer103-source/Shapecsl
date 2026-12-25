@@ -47,44 +47,6 @@ class CalendarRepo(private val context: Context) {
         return out
     }
 
-    /** Moves one occurrence and returns an undo action, or null if the calendar refused. */
-    fun move(e: Event, days: Long, minutes: Int, onNewId: (Long) -> Unit = {}): (() -> Unit)? {
-        val zone = if (e.allDay) ZoneOffset.UTC else ZoneId.systemDefault()
-        var start = Instant.ofEpochMilli(e.begin).atZone(zone).plusDays(days)
-        if (!e.isRibbon && minutes != 0) {
-            val m = snapStart(e.startMin, minutes)
-            start = start.withHour(m / 60).withMinute(m % 60)
-        }
-        val newBegin = start.toInstant().toEpochMilli()
-        val length = e.end - e.begin
-
-        if (e.recurring) {
-            // An exception changes this occurrence only; the series stays as it is.
-            val v = ContentValues().apply {
-                put(Events.ORIGINAL_INSTANCE_TIME, e.begin)
-                put(Events.DTSTART, newBegin)
-                put(Events.DURATION, if (e.allDay) "P${length / 86_400_000}D" else "P${length / 1000}S")
-            }
-            val uri = ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, e.id)
-            val created = resolver.insert(uri, v) ?: return null
-            val id = ContentUris.parseId(created)
-            onNewId(id)
-            return { setTimes(id, e.begin, e.end) }
-        }
-        if (!setTimes(e.id, newBegin, newBegin + length)) return null
-        return { setTimes(e.id, e.begin, e.end) }
-    }
-
-    private fun setTimes(id: Long, begin: Long, end: Long): Boolean {
-        val v = ContentValues().apply { put(Events.DTSTART, begin); put(Events.DTEND, end) }
-        return resolver.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), v, null, null) > 0
-    }
-
-    /** Deletes a non-recurring event. */
-    fun delete(e: Event) {
-        resolver.delete(ContentUris.withAppendedId(Events.CONTENT_URI, e.id), null, null)
-    }
-
     /** Writable calendars, the primary one first. */
     fun calendars(): List<Pair<Long, String>> {
         val c = CalendarContract.Calendars.CONTENT_URI
@@ -97,20 +59,67 @@ class CalendarRepo(private val context: Context) {
         return out
     }
 
-    /** Returns the new event id, or null if the calendar refused. */
-    fun add(calendarId: Long, title: String, date: LocalDate, allDay: Boolean, startMin: Int, endMin: Int): Long? {
-        val zone = if (allDay) ZoneOffset.UTC else ZoneId.systemDefault()
+    private fun times(x: Draft): Pair<Long, Long> {
+        val zone = if (x.allDay) ZoneOffset.UTC else ZoneId.systemDefault()
         fun at(d: LocalDate, m: Int) = d.atTime(m / 60, m % 60).atZone(zone).toInstant().toEpochMilli()
-        val begin = if (allDay) at(date, 0) else at(date, startMin)
-        val end = if (allDay) at(date.plusDays(1), 0) else at(if (endMin < startMin) date.plusDays(1) else date, endMin)
+        if (x.allDay) return at(x.date, 0) to at(maxOf(x.endDate, x.date).plusDays(1), 0)
+        val begin = at(x.date, x.start)
+        var end = at(maxOf(x.endDate, x.date), x.end)
+        if (end < begin) end = at(x.date.plusDays(1), x.end)
+        return begin to end
+    }
+
+    private fun zoneName(allDay: Boolean) = if (allDay) "UTC" else ZoneId.systemDefault().id
+
+    /** Returns the new event id, or null if the calendar refused. */
+    fun add(x: Draft): Long? {
+        val (begin, end) = times(x)
         val v = ContentValues().apply {
-            put(Events.CALENDAR_ID, calendarId)
-            put(Events.TITLE, title)
+            put(Events.CALENDAR_ID, x.calendarId)
+            put(Events.TITLE, x.title)
             put(Events.DTSTART, begin)
             put(Events.DTEND, end)
-            put(Events.ALL_DAY, if (allDay) 1 else 0)
-            put(Events.EVENT_TIMEZONE, zone.id.let { if (allDay) "UTC" else it })
+            put(Events.ALL_DAY, if (x.allDay) 1 else 0)
+            put(Events.EVENT_TIMEZONE, zoneName(x.allDay))
         }
         return resolver.insert(Events.CONTENT_URI, v)?.let { ContentUris.parseId(it) }
+    }
+
+    /**
+     * Saves title and time changes. For a repeating event only this occurrence changes.
+     * Returns the id that now holds the occurrence, or null if the calendar refused.
+     */
+    fun update(e: Event, old: Draft, x: Draft): Long? {
+        val moved = old.date != x.date || old.endDate != x.endDate || old.start != x.start || old.end != x.end || old.allDay != x.allDay
+        if (!moved && old.title == x.title) return e.id
+        val (begin, end) = if (moved) times(x) else e.begin to e.end
+        val v = ContentValues().apply {
+            put(Events.TITLE, x.title)
+            if (moved) {
+                put(Events.DTSTART, begin)
+                put(Events.ALL_DAY, if (x.allDay) 1 else 0)
+                put(Events.EVENT_TIMEZONE, zoneName(x.allDay))
+            }
+        }
+        if (e.recurring) {
+            v.put(Events.ORIGINAL_INSTANCE_TIME, e.begin)
+            v.put(Events.DTSTART, begin)
+            v.put(Events.DURATION, if (x.allDay) "P${(end - begin) / 86_400_000}D" else "P${(end - begin) / 1000}S")
+            return resolver.insert(ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, e.id), v)?.let { ContentUris.parseId(it) }
+        }
+        if (moved) v.put(Events.DTEND, end)
+        return if (resolver.update(ContentUris.withAppendedId(Events.CONTENT_URI, e.id), v, null, null) > 0) e.id else null
+    }
+
+    /** Deletes the event, or only this occurrence of a repeating one. */
+    fun delete(e: Event): Boolean {
+        if (e.recurring) {
+            val v = ContentValues().apply {
+                put(Events.ORIGINAL_INSTANCE_TIME, e.begin)
+                put(Events.STATUS, Events.STATUS_CANCELED)
+            }
+            return resolver.insert(ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, e.id), v) != null
+        }
+        return resolver.delete(ContentUris.withAppendedId(Events.CONTENT_URI, e.id), null, null) > 0
     }
 }

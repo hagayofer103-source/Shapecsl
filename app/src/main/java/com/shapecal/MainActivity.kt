@@ -41,10 +41,10 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import java.time.temporal.ChronoUnit
+import android.widget.Toast
+import androidx.compose.animation.core.tween
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,7 +110,6 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
     val view = LocalView.current
     val repo = remember { CalendarRepo(context.applicationContext) }
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
     val monday = settings.mondayFirst
     val weekBase = if (monday) LocalDate.of(2000, 1, 3) else LocalDate.of(2000, 1, 2)
     fun monthPage(m: YearMonth) = ChronoUnit.MONTHS.between(monthBase, m).toInt()
@@ -124,12 +123,9 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
     var version by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var day by remember { mutableStateOf<LocalDate?>(null) }
-    var held by remember { mutableStateOf<LocalDate?>(null) }
+    var lastDay by remember { mutableStateOf(LocalDate.now()) }
     var adding by remember { mutableStateOf<LocalDate?>(null) }
     var selected by remember { mutableStateOf<Event?>(null) }
-    var styling by remember { mutableStateOf<Event?>(null) }
-    var moving by remember { mutableStateOf<Event?>(null) }
-    var preview by remember { mutableStateOf(0L to 0) }
 
     val month = monthBase.plusMonths(months.currentPage.toLong())
     val weekStart = weekBase.plusWeeks(weeks.currentPage.toLong())
@@ -137,12 +133,6 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
 
     fun buzz(kind: Int = HapticFeedbackConstants.KEYBOARD_TAP) {
         if (settings.haptics) view.performHapticFeedback(kind)
-    }
-    // A light tick when a swipe lands on another month or week.
-    var lastPage by remember { mutableStateOf(months.settledPage to weeks.settledPage) }
-    LaunchedEffect(months.settledPage, weeks.settledPage) {
-        val now = months.settledPage to weeks.settledPage
-        if (now != lastPage) { lastPage = now; buzz(HapticFeedbackConstants.CLOCK_TICK) }
     }
     LaunchedEffect(monday) { weeks.requestScrollToPage(weekPage(month.atDay(1))); zoom.snapTo(0f) }
 
@@ -162,15 +152,20 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
         buzz()
         scope.launch { zoom.animateTo(target); pinching = false }
     }
-    fun toggleZoom() = scope.launch {
-        val toWeek = zoom.value < 0.5f
-        val today = LocalDate.now()
-        val count = weekCount(month, monday)
-        val row = if (YearMonth.from(today) == month) ChronoUnit.WEEKS.between(gridStart(month.atDay(1), monday), gridStart(today, monday)).toInt() else 0
-        pinching = true
-        align((row + 0.5f) / count)
-        zoom.snapTo(if (toWeek) 0f else 0.999f)
-        settle(if (toWeek) 1f else 0f)
+    fun showWeek(toWeek: Boolean) {
+        buzz()
+        if (zoom.isRunning || (zoom.value == 1f) == toWeek) return
+        scope.launch {
+            pinching = true
+            val count = weekCount(month, monday)
+            // Open the week of the last day you tapped, if it is in this month.
+            val pick = if (YearMonth.from(lastDay) == month) lastDay else LocalDate.now()
+            val row = if (YearMonth.from(pick) == month) ChronoUnit.WEEKS.between(gridStart(month.atDay(1), monday), gridStart(pick, monday)).toInt() else 0
+            align((row + 0.5f) / count)
+            zoom.snapTo(if (toWeek) 0f else 0.999f)
+            zoom.animateTo(if (toWeek) 1f else 0f, tween(350))
+            pinching = false
+        }
     }
 
     DisposableEffect(Unit) {
@@ -180,8 +175,8 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
         context.contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, observer)
         onDispose { context.contentResolver.unregisterContentObserver(observer) }
     }
-    BackHandler(menuOpen || moving != null || zoom.value > 0f) {
-        if (menuOpen) menuOpen = false else if (moving != null) moving = null else toggleZoom()
+    BackHandler(menuOpen || zoom.value > 0f) {
+        if (menuOpen) menuOpen = false else showWeek(false)
     }
 
     if (menuOpen) {
@@ -189,29 +184,10 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
         return
     }
 
-    fun drop(days: Long, minutes: Int) {
-        val e = moving ?: return
-        moving = null
-        if (days == 0L && minutes == 0) return
-        buzz(HapticFeedbackConstants.LONG_PRESS)
-        scope.launch {
-            val style = prefs.style(e)
-            val undo = withContext(Dispatchers.IO) {
-                runCatching { repo.move(e, days, minutes) { prefs.setStyle(it, style) } }.getOrNull()
-            }
-            version++
-            if (undo == null) snackbar.showSnackbar("Couldn't move this event")
-            else if (snackbar.showSnackbar("Moved", "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
-                withContext(Dispatchers.IO) { undo() }
-                version++
-            }
-        }
-    }
-
     // Reading version here redraws the grids after a style change.
     val styleOf: (Event) -> Style = remember(version) { { e -> prefs.style(e) } }
 
-    Scaffold(containerColor = paperColor(dark), snackbarHost = { SnackbarHost(snackbar) }) { pad ->
+    Scaffold(containerColor = paperColor(dark)) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 val shown = if (inWeek) YearMonth.from(weekStart.plusDays(3)) else month
@@ -224,163 +200,91 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
                     },
                     style = MaterialTheme.typography.titleLarge,
                 )
-                TextButton(onClick = { moving = null; toggleZoom() }) { Text(if (inWeek) "Month" else "Week") }
-                TextButton(onClick = { buzz(); moving = null; menuOpen = true }) { Text("☰") }
-            }
-            moving?.let { e ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val date = LocalDate.ofEpochDay(e.startDay + preview.first).format(DateTimeFormatter.ofPattern("EEE d MMM"))
-                    val time = if (e.isRibbon) "" else " " + clock(snapStart(e.startMin, preview.second))
-                    Text("Drag to move: $date$time", Modifier.weight(1f))
-                    TextButton(onClick = { moving = null }) { Text("Cancel") }
-                }
+                FilterChip(!inWeek, { showWeek(false) }, { Text("Month") }, Modifier.padding(end = 6.dp))
+                FilterChip(inWeek, { showWeek(true) }, { Text("Week") })
+                TextButton(onClick = { buzz(); menuOpen = true }) { Text("☰") }
             }
             Row(Modifier.padding(start = if (settings.hourLabels) 22.dp else 4.dp)) {
                 (if (monday) "MTWTFSS" else "SMTWTFS").forEach {
                     Text(it.toString(), Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall)
                 }
             }
-            Box(
-                Modifier.fillMaxWidth().weight(1f).pointerInput(settings) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        var span = 0f
-                        var base = 0f
-                        var active = false
-                        var value = 0f
-                        do {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val down = event.changes.filter { it.pressed }
-                            if (down.size >= 2 && moving == null) {
-                                val now = (down[0].position - down[1].position).getDistance()
-                                if (!active) {
-                                    active = true; span = now; base = zoom.value; value = base; pinching = true
-                                    val y = (down[0].position.y + down[1].position.y) / 2 / size.height
-                                    scope.launch { align(y) }
-                                } else {
-                                    value = (base + (now - span) / 150.dp.toPx()).coerceIn(0f, 1f)
-                                    val v = value
-                                    scope.launch { zoom.snapTo(v) }
-                                }
-                            }
-                            if (active) event.changes.forEach { it.consume() }
-                        } while (event.changes.any { it.pressed })
-                        if (active) settle(if (value > 0.5f) 1f else 0f)
-                    }
-                },
-            ) {
-                if (inWeek) HorizontalPager(weeks, userScrollEnabled = moving == null) { page ->
+            Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 4.dp)) {
+                val tapped: (LocalDate) -> Unit = { buzz(); day = it; lastDay = it }
+                if (inWeek) HorizontalPager(weeks) { page ->
                     val first = weekBase.plusWeeks(page.toLong())
-                    MonthGrid(
-                        first, 1, null, rememberEvents(repo, first, 7, version), settings, dark, styleOf, 0, 0f,
-                        moving.takeIf { page == weeks.currentPage },
-                        { buzz(); day = it }, { buzz(HapticFeedbackConstants.LONG_PRESS); held = it },
-                        ::drop, { d, m -> preview = d to m }, Modifier.fillMaxSize(),
-                    )
-                } else HorizontalPager(months, userScrollEnabled = moving == null && zoom.value == 0f) { page ->
+                    MonthGrid(first, 1, null, rememberEvents(repo, first, 7, version), settings, dark, styleOf, 0, 0f, tapped, Modifier.fillMaxSize())
+                } else HorizontalPager(months, userScrollEnabled = zoom.value == 0f) { page ->
                     val m = monthBase.plusMonths(page.toLong())
                     val first = gridStart(m.atDay(1), monday)
                     val count = weekCount(m, monday)
-                    val current = page == months.currentPage
                     MonthGrid(
                         first, count, m.monthValue, rememberEvents(repo, first, count * 7L, version), settings, dark, styleOf,
-                        focus.coerceIn(0, count - 1), if (current) zoom.value else 0f, moving.takeIf { current },
-                        { buzz(); day = it }, { buzz(HapticFeedbackConstants.LONG_PRESS); held = it },
-                        ::drop, { d, mins -> preview = d to mins }, Modifier.fillMaxSize(),
+                        focus.coerceIn(0, count - 1), if (page == months.currentPage) zoom.value else 0f, tapped, Modifier.fillMaxSize(),
                     )
                 }
             }
         }
     }
 
-    // Long press on a day: this is where Move lives.
-    held?.let { date ->
-        val list = rememberEvents(repo, date, 1, version).filter { date.toEpochDay() in it.startDay..it.endDay }
-        AlertDialog(
-            onDismissRequest = { held = null },
-            title = { Text(date.format(DateTimeFormatter.ofPattern("EEE d MMMM"))) },
-            confirmButton = { TextButton(onClick = { held = null; adding = date }) { Text("+ Add") } },
-            dismissButton = { TextButton(onClick = { held = null }) { Text("Close") } },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (list.isEmpty()) Text("Nothing to move")
-                    list.forEach { e ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Swatch(styleOf(e), Modifier.size(24.dp, 14.dp))
-                            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                Text(e.title)
-                                Text(timeText(e), style = MaterialTheme.typography.labelSmall)
-                            }
-                            if (e.writable) TextButton(onClick = {
-                                buzz(); preview = 0L to 0; moving = e; held = null
-                            }) { Text("Move") }
-                        }
-                    }
-                }
-            },
-        )
-    }
-
     day?.let { date ->
         DaySheet(
-            date, rememberEvents(repo, date, 1, version), settings, styleOf,
+            date, rememberEvents(repo, date, 1, version), styleOf,
             onDismiss = { day = null }, onAdd = { buzz(); adding = date }, onEvent = { buzz(); selected = it },
-        )
-    }
-
-    selected?.let { e ->
-        var confirm by remember(e) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { selected = null },
-            title = { Text(e.title) },
-            confirmButton = { TextButton(onClick = { selected = null }) { Text("Close") } },
-            text = {
-                Column {
-                    Text(timeText(e))
-                    TextButton(onClick = { styling = e; selected = null }) { Text("Change look") }
-                    if (e.writable) TextButton(onClick = {
-                        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, e.id)
-                        open(context, Intent(Intent.ACTION_EDIT, uri)
-                            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, e.begin)
-                            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, e.end))
-                        selected = null
-                    }) { Text("Edit details") }
-                    if (e.writable && !e.recurring) TextButton(onClick = {
-                        if (confirm) {
-                            selected = null
-                            scope.launch { withContext(Dispatchers.IO) { repo.delete(e) }; version++ }
-                        } else confirm = true
-                        buzz()
-                    }) { Text(if (confirm) "Tap again to delete" else "Delete") }
-                }
-            },
-        )
-    }
-
-    styling?.let { e ->
-        var style by remember(e) { mutableStateOf(prefs.style(e)) }
-        AlertDialog(
-            onDismissRequest = { styling = null },
-            confirmButton = { TextButton(onClick = { prefs.setStyle(e.id, style); version++; buzz(); styling = null }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { styling = null }) { Text("Cancel") } },
-            text = { StylePicker(style) { buzz(); style = it } },
         )
     }
 
     adding?.let { date ->
         val calendars = remember { repo.calendars() }
-        AddSheet(date, calendars, onDismiss = { adding = null }) { draft ->
-            adding = null
-            scope.launch {
-                val id = withContext(Dispatchers.IO) {
-                    runCatching { repo.add(draft.calendarId, draft.title, draft.date, draft.allDay, draft.start, draft.end) }.getOrNull()
+        EditSheet(
+            null, newDraft(date, calendars.firstOrNull()?.first ?: -1), calendars,
+            onDismiss = { adding = null }, onPress = { buzz() }, onDelete = {}, onMore = {},
+            onSave = { draft ->
+                adding = null
+                buzz()
+                scope.launch {
+                    val id = withContext(Dispatchers.IO) { runCatching { repo.add(draft) }.getOrNull() }
+                    if (id == null) toast(context, "Couldn't save the event") else prefs.setStyle(id, draft.style)
+                    version++
                 }
-                if (id == null) snackbar.showSnackbar("Couldn't save the event")
-                else { prefs.setStyle(id, draft.style); version++; buzz(HapticFeedbackConstants.LONG_PRESS) }
-            }
-        }
+            },
+        )
+    }
+
+    selected?.let { e ->
+        val old = remember(e) { draftOf(e, prefs.style(e)) }
+        EditSheet(
+            e, old, emptyList(),
+            onDismiss = { selected = null }, onPress = { buzz() },
+            onSave = { draft ->
+                selected = null
+                scope.launch {
+                    val id = withContext(Dispatchers.IO) { runCatching { if (e.writable) repo.update(e, old, draft) else e.id }.getOrNull() }
+                    if (id == null) toast(context, "Couldn't save the change")
+                    else if (draft.style != old.style || id != e.id) prefs.setStyle(id, draft.style)
+                    version++
+                }
+            },
+            onDelete = {
+                selected = null
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) { runCatching { repo.delete(e) }.getOrDefault(false) }
+                    if (!ok) toast(context, "Couldn't delete the event")
+                    version++
+                }
+            },
+            onMore = {
+                selected = null
+                val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, e.id)
+                open(context, Intent(Intent.ACTION_EDIT, uri)
+                    .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, e.begin)
+                    .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, e.end))
+            },
+        )
     }
 }
+
+private fun toast(context: Context, text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
 private fun open(context: Context, intent: Intent) {
     runCatching { context.startActivity(intent) }

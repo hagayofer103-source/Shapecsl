@@ -6,15 +6,13 @@ data class Settings(
     val hourLabels: Boolean = true,
     val guideLines: Boolean = true,
     val otherMonthDays: Boolean = true,
-    val nested: Boolean = false,
     val mondayFirst: Boolean = false,
     val haptics: Boolean = true,
     val theme: Int = 0, // 0 system, 1 light, 2 dark
     val dayStart: Int = 7,
     val dayEnd: Int = 23,
-) {
-    val mode get() = if (nested) OverlapMode.NESTED else OverlapMode.SIDE_BY_SIDE
-}
+
+)
 
 /** Settings and per-event styles. Styles live on this phone only. */
 class Prefs(context: Context) {
@@ -23,14 +21,14 @@ class Prefs(context: Context) {
 
     fun load() = Settings(
         settings.getBoolean("hourLabels", true), settings.getBoolean("guideLines", true),
-        settings.getBoolean("otherMonthDays", true), settings.getBoolean("nested", false),
+        settings.getBoolean("otherMonthDays", true),
         settings.getBoolean("mondayFirst", false), settings.getBoolean("haptics", true),
         settings.getInt("theme", 0), settings.getInt("dayStart", 7), settings.getInt("dayEnd", 23),
     )
 
     fun save(s: Settings) = settings.edit()
         .putBoolean("hourLabels", s.hourLabels).putBoolean("guideLines", s.guideLines)
-        .putBoolean("otherMonthDays", s.otherMonthDays).putBoolean("nested", s.nested)
+        .putBoolean("otherMonthDays", s.otherMonthDays)
         .putBoolean("mondayFirst", s.mondayFirst).putBoolean("haptics", s.haptics)
         .putInt("theme", s.theme).putInt("dayStart", s.dayStart).putInt("dayEnd", s.dayEnd)
         .apply()

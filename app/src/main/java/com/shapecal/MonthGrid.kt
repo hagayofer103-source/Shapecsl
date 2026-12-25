@@ -1,9 +1,7 @@
 package com.shapecal
 
 import android.graphics.Paint
-import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -12,11 +10,10 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import java.time.LocalDate
-import kotlin.math.roundToInt
 
-fun paperColor(dark: Boolean) = if (dark) Color(0xFF151513) else Color(0xFFF7F4EE)
+fun paperColor(dark: Boolean) = if (dark) Color(0xFF151513) else Color(0xFFE9E4DA)
+fun cardColor(dark: Boolean) = if (dark) Color(0xFF222220) else Color(0xFFFDFBF7)
 fun inkColor(dark: Boolean) = if (dark) Color(0xFFE8E4DC) else Color(0xFF22211E)
 
 fun DrawScope.shapeBlock(r: Rect, s: Style, alpha: Float = 1f) {
@@ -79,8 +76,8 @@ private class Geo(
     }
     val tops = heights.runningFold(0f) { a, b -> a + b }
     val lanes = ribbonLanes.map { minOf(it, 3) }
-    fun top(week: Int) = tops[week] + 18 * d + lanes[week] * 6 * d
-    fun bottom(week: Int) = maxOf(tops[week + 1] - 4 * d, top(week))
+    fun top(week: Int) = tops[week] + 21 * d + lanes[week] * 6 * d
+    fun bottom(week: Int) = maxOf(tops[week + 1] - 9 * d, top(week))
     fun y(week: Int, min: Int): Float {
         val from = s.dayStart * 60
         val to = s.dayEnd * 60
@@ -90,86 +87,43 @@ private class Geo(
     fun row(y: Float) = (tops.indexOfFirst { it > y } - 1).let { if (it < 0) weeks - 1 else it }
 }
 
-private data class Hit(val rect: Rect, val event: Event)
-
 @Composable
 fun MonthGrid(
     first: LocalDate, weeks: Int, month: Int?, events: List<Event>, settings: Settings, dark: Boolean,
-    styleOf: (Event) -> Style, focus: Int, zoom: Float, moving: Event?,
-    onDay: (LocalDate) -> Unit, onLongDay: (LocalDate) -> Unit,
-    onDrop: (Long, Int) -> Unit, onPreview: (Long, Int) -> Unit, modifier: Modifier,
+    styleOf: (Event) -> Style, focus: Int, zoom: Float, onDay: (LocalDate) -> Unit, modifier: Modifier,
 ) {
     val paper = paperColor(dark)
+    val card = cardColor(dark)
     val ink = inkColor(dark)
     val d = LocalDensity.current.density
-    val view = LocalView.current
     val start = first.toEpochDay()
     val ribbons = remember(events, start, weeks) { (0 until weeks).map { layoutRibbons(events, start + it * 7) } }
-    var area by remember { mutableStateOf(Size.Zero) }
-    var drag by remember(moving) { mutableStateOf(Offset.Zero) }
 
     fun geo(w: Float, h: Float) =
         Geo(w, h, d, weeks, ribbons.map { r -> (r.maxOfOrNull { it.lane } ?: -1) + 1 }, settings, focus, zoom)
 
-    fun hits(g: Geo, week: Int): List<Hit> = buildList {
+    fun hits(g: Geo, week: Int): List<Pair<Rect, Event>> = buildList {
         ribbons[week].filter { it.lane < 3 }.forEach {
-            val y = g.tops[week] + 18 * d + it.lane * 6 * d
-            add(Hit(Rect(g.left(it.fromCol) + d, y, g.left(it.toCol + 1) - d, y + 5 * d), it.event))
+            val y = g.tops[week] + 21 * d + it.lane * 6 * d
+            add(Rect(g.left(it.fromCol) + d, y, g.left(it.toCol + 1) - d, y + 5 * d) to it.event)
         }
-        for (col in 0..6) layoutDay(events, start + week * 7 + col, settings.mode).filter { !it.hidden }.forEach {
+        for (col in 0..6) layoutDay(events, start + week * 7 + col).forEach {
             val x = g.left(col) + 2 * d
             val inner = g.cellW - 4 * d
             val y = g.y(week, it.from).coerceAtMost(g.bottom(week) - 3 * d)
-            add(Hit(Rect(x + it.x0 * inner, y, x + it.x1 * inner - d / 2, maxOf(g.y(week, it.to), y + 3 * d)), it.event))
+            add(Rect(x + it.x0 * inner, y, x + it.x1 * inner - d / 2, maxOf(g.y(week, it.to), y + 3 * d)) to it.event)
         }
     }
 
-    // Vertical drag is geared (8 dp per 15 minutes); a drag longer than a row changes week.
-    fun delta(g: Geo): Pair<Long, Int> {
-        val e = moving ?: return 0L to 0
-        val day = e.startDay - start
-        val col = Math.floorMod(day, 7L).toInt()
-        val row = Math.floorDiv(day, 7L).toInt()
-        val newCol = (col + (drag.x / g.cellW).roundToInt()).coerceIn(0, 6)
-        val rowH = g.h / weeks
-        val shift = if (weeks == 1) 0 else (drag.y / rowH).toInt()
-        val newRow = if (shift == 0) row else (row + shift).coerceIn(minOf(row, 0), maxOf(row, weeks - 1))
-        val rest = drag.y - shift * rowH
-        val minutes = if (e.isRibbon) 0 else (rest / (8 * d)).roundToInt() * 15
-        return ((newRow - row) * 7 + newCol - col).toLong() to minutes
-    }
-
-    val gestures = if (moving == null) {
-        Modifier.pointerInput(first, weeks, settings) {
-            fun dayAt(p: Offset): LocalDate {
-                val g = geo(size.width.toFloat(), size.height.toFloat())
-                val col = ((p.x - g.gutter) / g.cellW).toInt().coerceIn(0, 6)
-                return first.plusDays((g.row(p.y) * 7 + col).toLong())
-            }
-            detectTapGestures(onTap = { onDay(dayAt(it)) }, onLongPress = { onLongDay(dayAt(it)) })
-        }
-    } else {
-        Modifier.pointerInput(moving, first) {
-            var last = 0L to 0
-            fun now() = delta(geo(area.width, area.height))
-            detectDragGestures(
-                onDrag = { change, amount ->
-                    change.consume(); drag += amount
-                    val next = now()
-                    if (next != last) {
-                        last = next
-                        if (settings.haptics) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        onPreview(next.first, next.second)
-                    }
-                },
-                onDragEnd = { now().let { onDrop(it.first, it.second) } },
-                onDragCancel = { drag = Offset.Zero; onPreview(0, 0) },
-            )
+    val taps = Modifier.pointerInput(first, weeks, settings, focus, zoom) {
+        detectTapGestures { p ->
+            val g = geo(size.width.toFloat(), size.height.toFloat())
+            val col = ((p.x - g.gutter) / g.cellW).toInt().coerceIn(0, 6)
+            onDay(first.plusDays((g.row(p.y) * 7 + col).toLong()))
         }
     }
 
-    Canvas(modifier.then(gestures)) {
-        area = size
+    Canvas(modifier.then(taps)) {
         val g = geo(size.width, size.height)
         drawRect(paper)
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11 * d }
@@ -180,55 +134,45 @@ fun MonthGrid(
         for (week in 0 until weeks) {
             if (g.heights[week] < 2 * d) continue
             clipRect(0f, g.tops[week], size.width, g.tops[week + 1]) {
-                drawLine(ink.copy(alpha = 0.16f), Offset(0f, g.tops[week]), Offset(size.width, g.tops[week]), d)
+                val corner = CornerRadius(10 * d)
+                val top = Offset(d, g.tops[week] + 3 * d)
+                val box = Size(size.width - 2 * d, maxOf(g.heights[week] - 8 * d, 0f))
+                drawRoundRect(card, top, box, corner)
+                drawRoundRect(ink.copy(alpha = 0.22f), top, box, corner, style = Stroke(d))
                 listOf(8, 14, 20).filter { it in settings.dayStart..settings.dayEnd }.forEach { hour ->
                     val y = g.y(week, hour * 60)
                     if (settings.guideLines) drawLine(ink.copy(alpha = 0.08f), Offset(g.gutter, y), Offset(size.width, y), d / 2)
-                    if (settings.hourLabels) write("%02d".format(hour), 4 * d, y + 3 * d, 110)
+                    if (settings.hourLabels) write("%02d".format(hour), 5 * d, y + 3 * d, 110)
                 }
                 for (col in 0..6) {
                     val date = first.plusDays((week * 7 + col).toLong())
                     val inMonth = month == null || date.monthValue == month
-                    if (date == LocalDate.now()) drawCircle(ink.copy(alpha = 0.14f), 9 * d, Offset(g.left(col) + 10 * d, g.tops[week] + 9 * d))
+                    if (date == LocalDate.now()) drawCircle(ink.copy(alpha = 0.14f), 9 * d, Offset(g.left(col) + 10 * d, g.tops[week] + 12 * d))
                     if (inMonth || settings.otherMonthDays) {
-                        write(date.dayOfMonth.toString(), g.left(col) + 4 * d, g.tops[week] + 13 * d, if (inMonth) 255 else 80)
+                        write(date.dayOfMonth.toString(), g.left(col) + 4 * d, g.tops[week] + 16 * d, if (inMonth) 255 else 80)
                     }
-                    val blocks = layoutDay(events, date.toEpochDay(), settings.mode)
+                    val blocks = layoutDay(events, date.toEpochDay())
                     fun tick(y: Float) = drawLine(ink, Offset(g.left(col) + g.cellW * 0.4f, y), Offset(g.left(col) + g.cellW * 0.6f, y), 2 * d)
                     if (blocks.any { it.from < settings.dayStart * 60 }) tick(g.top(week) - d)
                     if (blocks.any { it.to > settings.dayEnd * 60 }) tick(g.bottom(week) + 2 * d)
-                    if (blocks.any { it.hidden } || ribbons[week].any { it.lane >= 3 && col in it.fromCol..it.toCol }) {
-                        drawCircle(ink, 2 * d, Offset(g.left(col + 1) - 5 * d, g.tops[week] + 9 * d))
+                    if (ribbons[week].any { it.lane >= 3 && col in it.fromCol..it.toCol }) {
+                        drawCircle(ink, 2 * d, Offset(g.left(col + 1) - 5 * d, g.tops[week] + 12 * d))
                     }
                 }
                 hits(g, week).forEach { (r, e) ->
                     val s = styleOf(e)
-                    val alpha = if (moving?.id == e.id && moving.begin == e.begin) 0.3f else 1f
+                    val alpha = 1f
                     if (!e.isRibbon && e.end - e.begin <= 15 * 60_000) {
                         val m = Offset(r.center.x, r.top)
                         val k = 4 * d
                         val diamond = Path().apply { moveTo(m.x, m.y - k); lineTo(m.x + k, m.y); lineTo(m.x, m.y + k); lineTo(m.x - k, m.y); close() }
-                        drawPath(diamond, paper)
+                        drawPath(diamond, card)
                         drawPath(diamond, Color(s.color).copy(alpha = alpha), style = Stroke(1.5f * d))
                     } else {
-                        if (!e.isRibbon && settings.nested) r.inflate(1.5f * d).let { drawRect(paper, it.topLeft, it.size) }
+                        if (!e.isRibbon) r.inflate(1.5f * d).let { drawRect(card, it.topLeft, it.size) }
                         shapeBlock(r, s, alpha)
                     }
                 }
-            }
-        }
-        if (moving != null) {
-            val (days, minutes) = delta(g)
-            val day = moving.startDay - start + days
-            val col = Math.floorMod(day, 7L).toInt()
-            val week = Math.floorDiv(day, 7L).toInt()
-            if (week in 0 until weeks) {
-                val x = g.left(col) + 2 * d
-                val y = if (moving.isRibbon) g.tops[week] + 18 * d else g.y(week, snapStart(moving.startMin, minutes))
-                val height = if (moving.isRibbon) 6 * d else maxOf(g.y(week, moving.endMin) - g.y(week, moving.startMin), 8 * d)
-                val ghost = Rect(Offset(x, y), Size(g.cellW - 4 * d, height))
-                shapeBlock(ghost, styleOf(moving), 0.9f)
-                drawRect(ink, ghost.topLeft, ghost.size, style = Stroke(1.5f * d))
             }
         }
     }
