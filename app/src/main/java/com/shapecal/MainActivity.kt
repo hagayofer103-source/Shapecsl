@@ -144,18 +144,18 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
         val now = months.settledPage to weeks.settledPage
         if (now != lastPage) { lastPage = now; buzz(HapticFeedbackConstants.CLOCK_TICK) }
     }
-    LaunchedEffect(monday) { weeks.scrollToPage(weekPage(month.atDay(1))); zoom.snapTo(0f) }
+    LaunchedEffect(monday) { weeks.requestScrollToPage(weekPage(month.atDay(1))); zoom.snapTo(0f) }
 
     /** Point the month and week pagers at the same week before zooming between them. */
     suspend fun align(y: Float) {
         if (zoom.value == 0f) {
             val count = weekCount(month, monday)
             focus = (y * count).toInt().coerceIn(0, count - 1)
-            weeks.scrollToPage(weekPage(gridStart(month.atDay(1), monday).plusWeeks(focus.toLong())))
+            weeks.requestScrollToPage(weekPage(gridStart(month.atDay(1), monday).plusWeeks(focus.toLong())))
         } else if (zoom.value == 1f) {
             val m = YearMonth.from(weekStart.plusDays(3))
             focus = ChronoUnit.WEEKS.between(gridStart(m.atDay(1), monday), weekStart).toInt()
-            months.scrollToPage(monthPage(m))
+            months.requestScrollToPage(monthPage(m))
         }
     }
     fun settle(target: Float) {
