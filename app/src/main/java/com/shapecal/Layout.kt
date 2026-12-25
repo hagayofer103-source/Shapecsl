@@ -5,7 +5,7 @@ data class Event(
     val id: Long, val title: String, val begin: Long, val end: Long, val allDay: Boolean,
     val startDay: Long, val startMin: Int, val endDay: Long, val endMin: Int,
     val recurring: Boolean = false, val writable: Boolean = true,
-    val colorKey: String? = null, val calendarName: String = "",
+    val color: Int = 0,
 ) {
     val isRibbon get() = allDay || end - begin >= 86_400_000L
 }

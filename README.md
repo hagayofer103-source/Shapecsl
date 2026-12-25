@@ -5,11 +5,9 @@
 - GitHub: every push builds the app. Download `ShapeCal.apk` from the Releases page and install it.
 
 ## Use
-- Tap a day: details, edit, delete, add (edit and add open your calendar app).
-- Long press an event, choose Move, then drag. Sideways changes day; a short vertical drag
-  changes time (15-minute steps); a drag longer than a week row changes week. Undo follows.
-- Top right: switch overlaps between side by side and nested.
+- Swipe sideways to change month (or week). Pinch out on a week to zoom in, pinch in to return.
+- Tap a day for its timeline; add events there and choose color, shape and texture.
+- Long press a day, choose Move on an event, then drag. Undo follows.
+- The menu button holds the settings.
 
-## Not built yet
-Category studio, color/calendar rules, pinch zoom, week/day view, widget,
-moving across months, moving a whole recurring series.
+Looks are saved on this phone only; they don't sync to Google Calendar.

@@ -26,7 +26,7 @@ class CalendarRepo(private val context: Context) {
             Instances.EVENT_ID, Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY,
             Instances.START_DAY, Instances.START_MINUTE, Instances.END_DAY, Instances.END_MINUTE,
             Instances.RRULE, Instances.RDATE, Instances.CALENDAR_ACCESS_LEVEL,
-            Instances.EVENT_COLOR_KEY, Instances.CALENDAR_DISPLAY_NAME,
+            Instances.DISPLAY_COLOR,
         )
         val out = ArrayList<Event>()
         resolver.query(uri, cols, "${Instances.VISIBLE}=1", null, Instances.BEGIN)?.use { c ->
@@ -40,7 +40,7 @@ class CalendarRepo(private val context: Context) {
                     startDay, c.getInt(6), endDay, endMin,
                     recurring = !c.getString(9).isNullOrEmpty() || !c.getString(10).isNullOrEmpty(),
                     writable = c.getInt(11) >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR,
-                    colorKey = c.getString(12), calendarName = c.getString(13) ?: "",
+                    color = c.getInt(12),
                 )
             }
         }
@@ -48,7 +48,7 @@ class CalendarRepo(private val context: Context) {
     }
 
     /** Moves one occurrence and returns an undo action, or null if the calendar refused. */
-    fun move(e: Event, days: Long, minutes: Int): (() -> Unit)? {
+    fun move(e: Event, days: Long, minutes: Int, onNewId: (Long) -> Unit = {}): (() -> Unit)? {
         val zone = if (e.allDay) ZoneOffset.UTC else ZoneId.systemDefault()
         var start = Instant.ofEpochMilli(e.begin).atZone(zone).plusDays(days)
         if (!e.isRibbon && minutes != 0) {
@@ -68,6 +68,7 @@ class CalendarRepo(private val context: Context) {
             val uri = ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, e.id)
             val created = resolver.insert(uri, v) ?: return null
             val id = ContentUris.parseId(created)
+            onNewId(id)
             return { setTimes(id, e.begin, e.end) }
         }
         if (!setTimes(e.id, newBegin, newBegin + length)) return null
@@ -82,5 +83,34 @@ class CalendarRepo(private val context: Context) {
     /** Deletes a non-recurring event. */
     fun delete(e: Event) {
         resolver.delete(ContentUris.withAppendedId(Events.CONTENT_URI, e.id), null, null)
+    }
+
+    /** Writable calendars, the primary one first. */
+    fun calendars(): List<Pair<Long, String>> {
+        val c = CalendarContract.Calendars.CONTENT_URI
+        val cols = arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME)
+        val where = "${CalendarContract.Calendars.VISIBLE}=1 AND ${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL}>=${CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR}"
+        val out = ArrayList<Pair<Long, String>>()
+        resolver.query(c, cols, where, null, "${CalendarContract.Calendars.IS_PRIMARY} DESC")?.use {
+            while (it.moveToNext()) out += it.getLong(0) to (it.getString(1) ?: "Calendar")
+        }
+        return out
+    }
+
+    /** Returns the new event id, or null if the calendar refused. */
+    fun add(calendarId: Long, title: String, date: LocalDate, allDay: Boolean, startMin: Int, endMin: Int): Long? {
+        val zone = if (allDay) ZoneOffset.UTC else ZoneId.systemDefault()
+        fun at(d: LocalDate, m: Int) = d.atTime(m / 60, m % 60).atZone(zone).toInstant().toEpochMilli()
+        val begin = if (allDay) at(date, 0) else at(date, startMin)
+        val end = if (allDay) at(date.plusDays(1), 0) else at(if (endMin < startMin) date.plusDays(1) else date, endMin)
+        val v = ContentValues().apply {
+            put(Events.CALENDAR_ID, calendarId)
+            put(Events.TITLE, title)
+            put(Events.DTSTART, begin)
+            put(Events.DTEND, end)
+            put(Events.ALL_DAY, if (allDay) 1 else 0)
+            put(Events.EVENT_TIMEZONE, zone.id.let { if (allDay) "UTC" else it })
+        }
+        return resolver.insert(Events.CONTENT_URI, v)?.let { ContentUris.parseId(it) }
     }
 }
