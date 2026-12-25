@@ -219,8 +219,8 @@ private fun CalendarScreen(prefs: Prefs, settings: Settings, dark: Boolean, onSe
                     shown.format(DateTimeFormatter.ofPattern("MMMM yyyy")),
                     Modifier.weight(1f).clickable {
                         buzz()
-                        scope.launch { months.animateScrollToPage(monthPage(YearMonth.now())) }
-                        scope.launch { weeks.animateScrollToPage(weekPage(LocalDate.now())) }
+                        if (!inWeek) scope.launch { months.animateScrollToPage(monthPage(YearMonth.now())) }
+                        else scope.launch { weeks.animateScrollToPage(weekPage(LocalDate.now())) }
                     },
                     style = MaterialTheme.typography.titleLarge,
                 )
